@@ -47,11 +47,6 @@ These functions, all exported from the crate root, do the work:
 
 The order of operations matters: **the plan must be fully executed before its metrics are available.**
 
-Each distributed stage reports `num_workers`, the number of distinct workers selected for its
-tasks. The root `DistributedExec` reports the union across all stages, so stages that reuse a worker
-count it once. A query executed entirely by the coordinator reports one worker even when no task is
-routed through a coordinator channel.
-
 ```rust
 use datafusion::physical_plan::execute_stream;
 use datafusion_distributed::{
