@@ -2,9 +2,9 @@ use crate::metrics::df_metrics_set_to_proto;
 use crate::metrics::generated::metrics::{self as pb, PlanDump, StageDump};
 use crate::stage::stage_partition_count;
 use crate::{
-    AvgLatencyMetric, DISTRIBUTED_DATAFUSION_TASK_ID_LABEL, DistributedExec, DistributedLeafExec,
-    MaxLatencyMetric, NetworkBoundaryExt, P50LatencyMetric, P75LatencyMetric, P95LatencyMetric,
-    P99LatencyMetric, Stage,
+    AvgLatencyMetric, DISTRIBUTED_DATAFUSION_TASK_ID_LABEL, DistinctStringsMetric, DistributedExec,
+    DistributedLeafExec, MaxLatencyMetric, NetworkBoundaryExt, P50LatencyMetric, P75LatencyMetric,
+    P95LatencyMetric, P99LatencyMetric, Stage,
 };
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -244,9 +244,10 @@ fn push_numbers(values: &mut Vec<u64>, value: &MetricValue) {
             values.extend([ratio_metrics.part(), ratio_metrics.total()].map(|n| n as u64))
         }
         MetricValue::Custom { value, .. } => {
-            match value.as_any().downcast_ref::<AvgLatencyMetric>() {
-                Some(avg) => values.extend([avg.nanos_sum(), avg.count()].map(|n| n as u64)),
-                None => values.push(value.as_usize() as u64),
+            if let Some(avg) = value.as_any().downcast_ref::<AvgLatencyMetric>() {
+                values.extend([avg.nanos_sum(), avg.count()].map(|n| n as u64));
+            } else if !value.as_any().is::<DistinctStringsMetric>() {
+                values.push(value.as_usize() as u64);
             }
         }
         value => values.push(value.as_usize() as u64),
@@ -291,6 +292,7 @@ pub(super) fn metric_values(metric: &mut pb::Metric) -> Result<Vec<&mut u64>> {
         Some(Value::CustomBytesCount(v)) => vec![&mut v.value],
         Some(Value::CustomMaxGauge(v)) => vec![&mut v.value],
         Some(Value::PeakMemoryUsage(v)) => vec![&mut v.value],
+        Some(Value::CustomDistinctStrings(_)) => vec![],
         // Timestamps are dropped and percentiles resolved by [optimize_metric].
         unsupported @ (Some(
             Value::StartTimestamp(_)

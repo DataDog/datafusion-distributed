@@ -142,6 +142,7 @@ impl NetworkBoundaryBuilder for DynamicPlanBuilder<'_> {
             stage_coordinator.coordinator_to_worker_task(task_i, worker_tx)?;
         }
         stage_coordinator.seal_dynamic_filter_stage()?;
+        metrics.extend(stage_coordinator.metrics().iter().cloned());
 
         let (stats, consumer_tc) = if nb_type == TypeId::of::<NetworkCoalesceExec>() {
             (None, TaskCountAnnotation::exact(NonZeroUsize::MIN, 0.0))

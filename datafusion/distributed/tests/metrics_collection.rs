@@ -54,6 +54,45 @@ mod tests {
         Ok(())
     }
 
+    #[tokio::test]
+    async fn worker_count_unions_workers_across_stages() -> Result<()> {
+        let (ctx, _guard, _) = start_localhost_context(2, DefaultSessionBuilder).await;
+        let ctx = ctx
+            .with_distributed_dynamic_task_count(false)?
+            .with_distributed_desired_task_count_handler(2usize);
+        register_parquet_tables(&ctx).await?;
+
+        let plan = ctx
+            .sql(r#"SELECT count(*), "RainToday" FROM weather GROUP BY "RainToday""#)
+            .await?
+            .create_physical_plan()
+            .await?;
+        execute_stream(Arc::clone(&plan), ctx.task_ctx())?
+            .try_collect::<Vec<_>>()
+            .await?;
+        let plan =
+            rewrite_distributed_plan_with_metrics(plan, DistributedMetricsFormat::Aggregated)
+                .await?;
+
+        let display = display_plan_ascii(plan.as_ref(), true);
+        let root = display
+            .lines()
+            .find(|line| line.contains("DistributedExec"))
+            .expect("expected DistributedExec");
+        assert_contains!(root, "num_workers=2");
+
+        let stages = display
+            .lines()
+            .filter(|line| line.contains("───── Stage ") && line.contains("tasks="))
+            .collect::<Vec<_>>();
+        assert_eq!(stages.len(), 2);
+        for stage in stages {
+            assert_contains!(stage, "num_workers=2");
+        }
+
+        Ok(())
+    }
+
     #[test_case(DistributedMetricsFormat::Aggregated ; "aggregated_metrics")]
     #[test_case(DistributedMetricsFormat::PerTask ; "per_task_metrics")]
     #[tokio::test]

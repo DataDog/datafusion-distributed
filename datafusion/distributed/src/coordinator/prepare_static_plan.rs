@@ -6,9 +6,11 @@ use crate::dynamic_filtering::{
 };
 use crate::stage::RemoteStage;
 use crate::{NetworkBoundaryExt, Stage};
-use datafusion::common::tree_node::Transformed;
+use dashmap::DashMap;
+use datafusion::common::tree_node::{Transformed, TreeNode};
 use datafusion::common::{Result, exec_err};
 use datafusion::physical_plan::ExecutionPlan;
+use datafusion::physical_plan::metrics::MetricsSet;
 use std::sync::Arc;
 
 /// Prepares the distributed plan for execution, which implies:
@@ -25,6 +27,7 @@ pub(super) async fn prepare_static_plan(
     query_coordinator: &QueryCoordinator,
     base_plan: &Arc<dyn ExecutionPlan>,
 ) -> Result<PreparedPlan> {
+    let stage_metrics = DashMap::<usize, MetricsSet>::new();
     let prepared = Arc::clone(base_plan).transform_up_async(async |plan| {
         // The following logic is just applied on network boundaries.
         let Some(plan) = plan.as_network_boundary() else {
@@ -55,6 +58,7 @@ pub(super) async fn prepare_static_plan(
             stage_coordinator.coordinator_to_worker_task(task_i, worker_tx)?;
         }
         stage_coordinator.seal_dynamic_filter_stage()?;
+        stage_metrics.insert(stage.num, stage_coordinator.metrics());
         Ok(Transformed::yes(plan.with_input_stage(Stage::Remote(
             RemoteStage {
                 query_id: stage.query_id,
@@ -65,10 +69,26 @@ pub(super) async fn prepare_static_plan(
             },
         ))?))
     });
+    let head_stage = prepared.await?.data;
+    let plan_for_viz = Arc::clone(base_plan).transform_up(|plan| {
+        let Some(boundary) = plan.as_network_boundary() else {
+            return Ok(Transformed::no(plan));
+        };
+        let Stage::Local(stage) = boundary.input_stage() else {
+            return exec_err!("Input stage from network boundary was not in Local state");
+        };
+        let Some(metrics) = stage_metrics.get(&stage.num) else {
+            return exec_err!("Missing coordinator metrics for stage {}", stage.num);
+        };
+        let mut stage = stage.clone();
+        stage.metrics_set.extend(metrics.iter().cloned());
+        Ok(Transformed::yes(
+            boundary.with_input_stage(Stage::Local(stage))?,
+        ))
+    })?;
+
     Ok(PreparedPlan {
-        head_stage: prepared.await?.data,
-        // If the plan was statically planned, the base plan is the same one that will be used for
-        // visualization.
-        plan_for_viz: Arc::clone(base_plan),
+        head_stage,
+        plan_for_viz: plan_for_viz.data,
     })
 }

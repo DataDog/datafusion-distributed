@@ -19,18 +19,19 @@ use crate::stage::LocalStage;
 use crate::work_unit_feed::WorkUnitFeedRegistry;
 use crate::work_unit_feed::{build_work_unit_batch_msg, set_work_unit_send_time};
 use crate::{
-    CoordinatorToWorkerMsg, DISTRIBUTED_DATAFUSION_TASK_ID_LABEL, DistributedGetterExt,
-    DistributedTaskContext, DistributedWorkUnitFeedContext, LoadInfo, LocalWorkerContext,
-    MaybeEncoded, SetPlanRequest, TaskCompletedDynamicFilters, TaskKey, TaskMetrics,
-    WorkUnitFeedDeclaration, WorkerToCoordinatorMsg, get_distributed_channel_resolver,
+    CoordinatorToWorkerMsg, DISTRIBUTED_DATAFUSION_TASK_ID_LABEL, DistinctStringsMetric,
+    DistinctStringsMetricExt, DistributedGetterExt, DistributedTaskContext,
+    DistributedWorkUnitFeedContext, LoadInfo, LocalWorkerContext, MaybeEncoded, SetPlanRequest,
+    TaskCompletedDynamicFilters, TaskKey, TaskMetrics, WorkUnitFeedDeclaration,
+    WorkerToCoordinatorMsg, get_distributed_channel_resolver,
 };
 use datafusion::common::Result;
 use datafusion::common::instant::Instant;
 use datafusion::common::tree_node::{Transformed, TreeNodeRecursion};
-use datafusion::common::{DataFusionError, HashSet, internal_err};
+use datafusion::common::{DataFusionError, internal_err};
 use datafusion::execution::TaskContext;
 use datafusion::physical_expr_common::metrics::{ExecutionPlanMetricsSet, Label, MetricBuilder};
-use datafusion::physical_plan::metrics::{Count, Gauge};
+use datafusion::physical_plan::metrics::{Count, Metric, MetricsSet};
 use datafusion::physical_plan::repartition::RepartitionExec;
 use datafusion::physical_plan::stream::RecordBatchReceiverStreamBuilder;
 use datafusion::physical_plan::{ChildrenPropertiesMode, ExecutionPlan, ReplaceChildrenOptions};
@@ -91,6 +92,7 @@ impl QueryCoordinator {
     /// Builds a new [StageCoordinator] that will manage coordinator-worker connections for the given
     /// stage.
     pub(super) fn stage_coordinator<'a>(&'a self, stage: &'a LocalStage) -> StageCoordinator<'a> {
+        let (num_workers, num_workers_metric) = DistinctStringsMetric::new_metric("num_workers");
         StageCoordinator {
             plan: &stage.plan,
             query_id: stage.query_id,
@@ -103,6 +105,8 @@ impl QueryCoordinator {
             completed_dynamic_filter_store: &self.completed_dynamic_filter_store,
             dynamic_filter_registry: &self.dynamic_filter_registry,
             spawner: &self.spawner,
+            num_workers,
+            num_workers_metric,
         }
     }
 
@@ -132,9 +136,17 @@ pub(super) struct StageCoordinator<'a> {
     completed_dynamic_filter_store: &'a Option<Arc<Store<TaskCompletedDynamicFilters>>>,
     dynamic_filter_registry: &'a Arc<DynamicFilterRegistry>,
     spawner: &'a Spawner,
+    num_workers: DistinctStringsMetric,
+    num_workers_metric: Arc<Metric>,
 }
 
 impl<'a> StageCoordinator<'a> {
+    pub(super) fn metrics(&self) -> MetricsSet {
+        let mut metrics = MetricsSet::new();
+        metrics.push(Arc::clone(&self.num_workers_metric));
+        metrics
+    }
+
     /// Sends a plan to a specific worker and sets up the bidirectional stream.
     ///
     /// Its returns are:
@@ -267,7 +279,7 @@ impl<'a> StageCoordinator<'a> {
         };
         self.dynamic_filter_registry
             .register_sender(task_key, coordinator_to_worker_tx.clone())?;
-        metrics.record_worker(&response.url);
+        metrics.record_worker(&response.url, &self.num_workers);
 
         Ok((
             response.url,
@@ -527,9 +539,10 @@ pub(super) struct CoordinatorToWorkerMetrics {
     pub(super) remote_coordinator_channels: Count,
     pub(super) plan_send_latency: Arc<LatencyMetric>,
     pub(super) instantiation_time: usize,
-    workers: Arc<Mutex<HashSet<Url>>>,
-    num_workers: Gauge,
+    num_workers: DistinctStringsMetric,
 }
+
+const COORDINATOR_ONLY_WORKER: &str = "coordinator";
 
 // Use a helper function instead of a closure due to a panic in the rustc compiler where it
 // would incorrectly allocate memory for the metrics that reuses the same buffer across calls to builder.
@@ -540,8 +553,8 @@ fn with_task_id_label(builder: MetricBuilder) -> MetricBuilder {
 
 impl CoordinatorToWorkerMetrics {
     pub(super) fn new(metrics: &ExecutionPlanMetricsSet) -> Self {
-        let num_workers = MetricBuilder::new(metrics).global_gauge("num_workers");
-        num_workers.set(1);
+        let num_workers = MetricBuilder::new(metrics).distinct_strings("num_workers");
+        num_workers.insert(COORDINATOR_ONLY_WORKER);
 
         Self {
             local_coordinator_channels: MetricBuilder::new(metrics)
@@ -555,15 +568,15 @@ impl CoordinatorToWorkerMetrics {
                 metrics,
             )),
             instantiation_time: now_ns(),
-            workers: Arc::new(Mutex::new(HashSet::new())),
             num_workers,
         }
     }
 
-    fn record_worker(&self, worker: &Url) {
-        let mut workers = self.workers.lock().unwrap();
-        workers.insert(worker.clone());
-        self.num_workers.set(workers.len());
+    fn record_worker(&self, worker: &Url, stage_num_workers: &DistinctStringsMetric) {
+        let worker = worker.to_string();
+        self.num_workers.remove(COORDINATOR_ONLY_WORKER);
+        self.num_workers.insert(worker.clone());
+        stage_num_workers.insert(worker);
     }
 }
 

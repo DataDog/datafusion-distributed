@@ -11,8 +11,9 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 use crate::{
-    AvgLatencyMetric, BytesCounterMetric, FirstLatencyMetric, MaxGaugeMetric, MaxLatencyMetric,
-    MinLatencyMetric, P50LatencyMetric, P75LatencyMetric, P95LatencyMetric, P99LatencyMetric,
+    AvgLatencyMetric, BytesCounterMetric, DistinctStringsMetric, FirstLatencyMetric,
+    MaxGaugeMetric, MaxLatencyMetric, MinLatencyMetric, P50LatencyMetric, P75LatencyMetric,
+    P95LatencyMetric, P99LatencyMetric,
 };
 
 /// df_metrics_set_to_proto converts a [MetricsSet] to a [pb::MetricsSet].
@@ -252,6 +253,19 @@ pub fn df_metric_to_proto(metric: Arc<Metric>) -> Result<pb::Metric, DataFusionE
                         name: name.to_string(),
                         value: max_gauge.value() as u64,
                     })),
+                    partition,
+                    labels,
+                })
+            } else if let Some(distinct) =
+                value.as_any().downcast_ref::<DistinctStringsMetric>()
+            {
+                Ok(pb::Metric {
+                    value: Some(pb::metric::Value::CustomDistinctStrings(
+                        pb::DistinctStrings {
+                            name: name.to_string(),
+                            values: distinct.values(),
+                        },
+                    )),
                     partition,
                     labels,
                 })
@@ -579,6 +593,17 @@ pub fn metric_proto_to_df(metric: pb::Metric) -> Result<Arc<Metric>, DataFusionE
             Ok(Arc::new(Metric::new_with_labels(
                 MetricValue::Custom {
                     name: Cow::Owned(gauge.name),
+                    value: Arc::new(value),
+                },
+                partition,
+                labels,
+            )))
+        }
+        Some(pb::metric::Value::CustomDistinctStrings(distinct)) => {
+            let value = DistinctStringsMetric::from_values(distinct.values);
+            Ok(Arc::new(Metric::new_with_labels(
+                MetricValue::Custom {
+                    name: Cow::Owned(distinct.name),
                     value: Arc::new(value),
                 },
                 partition,
@@ -1376,5 +1401,32 @@ mod tests {
             }
             _ => panic!("expected Custom metrics"),
         }
+    }
+
+    #[test]
+    fn test_distinct_strings_metric_roundtrip() {
+        let value = DistinctStringsMetric::from_values(["worker-b", "worker-a"].map(String::from));
+        let mut metrics_set = MetricsSet::new();
+        metrics_set.push(Arc::new(Metric::new(
+            MetricValue::Custom {
+                name: Cow::Borrowed("num_workers"),
+                value: Arc::new(value),
+            },
+            None,
+        )));
+
+        let proto = df_metrics_set_to_proto(&metrics_set).unwrap();
+        let roundtrip = metrics_set_proto_to_df(proto).unwrap();
+        let metric = roundtrip.iter().next().unwrap();
+        let MetricValue::Custom { value, .. } = metric.value() else {
+            panic!("expected custom metric");
+        };
+        let value = value
+            .as_any()
+            .downcast_ref::<DistinctStringsMetric>()
+            .unwrap();
+
+        assert_eq!(value.values(), ["worker-a", "worker-b"]);
+        assert_eq!(value.as_usize(), 2);
     }
 }

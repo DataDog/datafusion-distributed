@@ -278,6 +278,22 @@ fn undump_metrics(columns: &[pb::MetricColumn]) -> Result<MetricsSet> {
             continue;
         };
         let width = metric_values(&mut template.clone())?.len();
+        if width == 0 {
+            if !column.values.is_empty() || column.tasks.len() != 1 {
+                return exec_err!(
+                    "Plan dump has a zero-width metric column with {} tasks and {} values",
+                    column.tasks.len(),
+                    column.values.len()
+                );
+            }
+            let mut metric = template.clone();
+            metric.labels.push(pb::Label {
+                name: DISTRIBUTED_DATAFUSION_TASK_ID_LABEL.to_string(),
+                value: column.tasks[0].to_string(),
+            });
+            metrics.push(metric_proto_to_df(metric)?);
+            continue;
+        }
         if column.values.len() != column.tasks.len() * width {
             return exec_err!("Plan dump has a metric column with a wrong number of values");
         }
@@ -744,14 +760,15 @@ mod tests {
             │ dynamic_filter_updates_received=0
             │ local_coordinator_channels=0
             │ remote_coordinator_channels=3
-            │ num_workers=3
             │ plan_send_latency_avg=<time>
             │ plan_send_latency_max=<time>
+            │ num_workers=3
             │ plan_bytes_sent=<bytes>
             └─ Stage 1 (Coalesce) tasks=3 partitions=12
                  stage_output_rows=103
                  stage_elapsed_compute={0:<time>, 1:<time>, 2:<time>}
                  stage_output_bytes=<bytes>
+                 num_workers=3
                  plan_added_at={0:<time>, 1:<time>, 2:<time>}
                  plan_executed_at={0:<time>, 1:<time>, 2:<time>}
                  plan_finished_at={0:<time>, 1:<time>, 2:<time>}
@@ -782,14 +799,15 @@ mod tests {
             │ dynamic_filter_updates_received=0
             │ local_coordinator_channels=0
             │ remote_coordinator_channels=3
-            │ num_workers=3
             │ plan_send_latency_avg=<time>
             │ plan_send_latency_max=<time>
+            │ num_workers=3
             │ plan_bytes_sent=<bytes>
             └─ Stage 1 (Coalesce) tasks=3 partitions=12
                  stage_output_rows=103
                  stage_elapsed_compute=<time>
                  stage_output_bytes=<bytes>
+                 num_workers=3
                  plan_added_at=<time>
                  plan_executed_at=<time>
                  plan_finished_at=<time>
