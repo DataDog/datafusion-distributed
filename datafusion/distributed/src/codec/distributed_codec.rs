@@ -8,7 +8,7 @@ use crate::execution_plans::{
 use crate::execution_plans::{NetworkShuffleExec, ShuffleMode};
 use crate::stage::{LocalStage, RemoteStage, Stage};
 use crate::worker::WorkerConnectionPool;
-use crate::{DistributedTaskContext, NetworkBoundary, TaskCountAnnotation};
+use crate::{DistributedTaskContext, NetworkBoundary, RuntimeStatistics, TaskCountAnnotation};
 use bytes::Bytes;
 use datafusion::arrow::datatypes::Schema;
 use datafusion::arrow::datatypes::SchemaRef;
@@ -107,7 +107,7 @@ impl PhysicalExtensionCodec for DistributedCodec {
                     query_id: deserialize_uuid(proto.query_id.as_ref())?,
                     num: proto.num as usize,
                     workers: worker_urls,
-                    runtime_stats: None,
+                    runtime_stats: Arc::new(RuntimeStatistics::default()),
                     dynamic_filter_anchors,
                 }))
             }
@@ -880,7 +880,7 @@ mod tests {
             query_id: Default::default(),
             num: 0,
             workers: vec![],
-            runtime_stats: None,
+            runtime_stats: Arc::new(RuntimeStatistics::default()),
             dynamic_filter_anchors: vec![],
         })
     }
@@ -943,7 +943,7 @@ mod tests {
             query_id: Default::default(),
             num: 0,
             workers: vec![],
-            runtime_stats: None,
+            runtime_stats: Arc::new(RuntimeStatistics::default()),
             dynamic_filter_anchors: vec![Arc::clone(&dynamic_filter)],
         });
         let network: Arc<dyn ExecutionPlan> = Arc::new(new_network_hash_shuffle_exec(
