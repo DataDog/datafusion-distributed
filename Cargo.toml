@@ -23,6 +23,10 @@ datafusion = { git = "https://github.com/DataDog/datafusion", rev = "0b39ce795bf
 datafusion-cli = { git = "https://github.com/DataDog/datafusion", rev = "0b39ce795bf1534c302acc55c49eed8f54b84811" }
 datafusion-proto = { git = "https://github.com/DataDog/datafusion", rev = "0b39ce795bf1534c302acc55c49eed8f54b84811" }
 
+[patch."https://github.com/apache/iceberg-rust.git"]
+iceberg = { git = "https://github.com/DataDog/iceberg-rust.git", rev = "5bf7b0d9d74ef4a41798bf624c6f4ba4de0e392f" }
+iceberg-storage-opendal = { git = "https://github.com/DataDog/iceberg-rust.git", rev = "5bf7b0d9d74ef4a41798bf624c6f4ba4de0e392f" }
+
 [workspace.lints.clippy]
 disallowed_types = "deny"
 disallowed-methods = "deny"
