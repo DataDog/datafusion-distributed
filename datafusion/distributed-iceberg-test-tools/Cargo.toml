@@ -15,7 +15,7 @@ datafusion = { workspace = true, features = ["parquet", "sql"] }
 datafusion-distributed = { path = "../distributed", features = ["integration"] }
 datafusion-proto = { workspace = true }
 # Match datafusion-distributed-iceberg's Arrow 60 iceberg-rust revision so tables share one type.
-iceberg = { git = "https://github.com/DataDog/iceberg-rust.git", rev = "5bf7b0d9d74ef4a41798bf624c6f4ba4de0e392f" }
+iceberg = { git = "https://github.com/DataDog/iceberg-rust.git", rev = "82cb8febbcf85f6645801a273bb12e4e73d8769b" }
 rand = { version = "0.10", default-features = false, features = ["alloc"] }
 rand_pcg = "0.10"
 tempfile = "3.18"
