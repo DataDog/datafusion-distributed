@@ -19,9 +19,9 @@ datafusion = { version = "56", default-features = false }
 datafusion-proto = { version = "56", default-features = false }
 
 [patch.crates-io]
-datafusion = { git = "https://github.com/DataDog/datafusion", rev = "347a95670dc4ef9197a2c37c0ef9f015a9b7a352" }
-datafusion-cli = { git = "https://github.com/DataDog/datafusion", rev = "347a95670dc4ef9197a2c37c0ef9f015a9b7a352" }
-datafusion-proto = { git = "https://github.com/DataDog/datafusion", rev = "347a95670dc4ef9197a2c37c0ef9f015a9b7a352" }
+datafusion = { git = "https://github.com/DataDog/datafusion", rev = "0b39ce795bf1534c302acc55c49eed8f54b84811" }
+datafusion-cli = { git = "https://github.com/DataDog/datafusion", rev = "0b39ce795bf1534c302acc55c49eed8f54b84811" }
+datafusion-proto = { git = "https://github.com/DataDog/datafusion", rev = "0b39ce795bf1534c302acc55c49eed8f54b84811" }
 
 [workspace.lints.clippy]
 disallowed_types = "deny"
