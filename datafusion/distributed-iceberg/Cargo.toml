@@ -13,7 +13,7 @@ bytes = "1"
 datafusion = { workspace = true, features = ["sql"] }
 datafusion-proto = { workspace = true }
 # Match datafusion-iceberg's iceberg-rust revision so FileScanTask has one shared type.
-iceberg-datafusion = { git = "https://github.com/DataDog/datafusion-iceberg", rev = "3469077c58c8a209a9c964988793db64a7b0ea5a" }
+iceberg-datafusion = { git = "https://github.com/DataDog/datafusion-iceberg", rev = "08ace1203dc45f1e922997c00a74bd98a02a5a8f" }
 futures = "0.3"
 iceberg = { git = "https://github.com/DataDog/iceberg-rust", rev = "000c7c3e852aecefecd1be6d42625e22b8336086" }
 iceberg-storage-opendal = { git = "https://github.com/DataDog/iceberg-rust", rev = "000c7c3e852aecefecd1be6d42625e22b8336086", default-features = false, features = ["opendal-fs", "opendal-s3", "opendal-gcs"] }
