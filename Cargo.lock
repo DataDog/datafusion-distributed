@@ -4552,7 +4552,7 @@ dependencies = [
 [[package]]
 name = "iceberg"
 version = "0.10.1"
-source = "git+https://github.com/DataDog/iceberg-rust?rev=6fc3e3ebb28f2533e2d8de88e25525eb627c165e#6fc3e3ebb28f2533e2d8de88e25525eb627c165e"
+source = "git+https://github.com/DataDog/iceberg-rust?rev=000c7c3e852aecefecd1be6d42625e22b8336086#000c7c3e852aecefecd1be6d42625e22b8336086"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -4613,7 +4613,7 @@ dependencies = [
 [[package]]
 name = "iceberg-datafusion"
 version = "0.12.0"
-source = "git+https://github.com/DataDog/datafusion-iceberg?rev=9c17a5aa11cc33fec8f4791afa2fc54cb430aa07#9c17a5aa11cc33fec8f4791afa2fc54cb430aa07"
+source = "git+https://github.com/DataDog/datafusion-iceberg?rev=3469077c58c8a209a9c964988793db64a7b0ea5a#3469077c58c8a209a9c964988793db64a7b0ea5a"
 dependencies = [
  "async-trait",
  "bytes",
@@ -4630,7 +4630,7 @@ dependencies = [
 [[package]]
 name = "iceberg-property-macro"
 version = "0.10.1"
-source = "git+https://github.com/DataDog/iceberg-rust?rev=6fc3e3ebb28f2533e2d8de88e25525eb627c165e#6fc3e3ebb28f2533e2d8de88e25525eb627c165e"
+source = "git+https://github.com/DataDog/iceberg-rust?rev=000c7c3e852aecefecd1be6d42625e22b8336086#000c7c3e852aecefecd1be6d42625e22b8336086"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -4640,7 +4640,7 @@ dependencies = [
 [[package]]
 name = "iceberg-storage-opendal"
 version = "0.10.1"
-source = "git+https://github.com/DataDog/iceberg-rust?rev=6fc3e3ebb28f2533e2d8de88e25525eb627c165e#6fc3e3ebb28f2533e2d8de88e25525eb627c165e"
+source = "git+https://github.com/DataDog/iceberg-rust?rev=000c7c3e852aecefecd1be6d42625e22b8336086#000c7c3e852aecefecd1be6d42625e22b8336086"
 dependencies = [
  "anyhow",
  "async-trait",
