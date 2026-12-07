@@ -19,9 +19,9 @@ datafusion = { version = "56", default-features = false }
 datafusion-proto = { version = "56", default-features = false }
 
 [patch.crates-io]
-datafusion = { git = "https://github.com/DataDog/datafusion", rev = "12e22f486c312d9817fd90f14592663a7c061354" }
-datafusion-cli = { git = "https://github.com/DataDog/datafusion", rev = "12e22f486c312d9817fd90f14592663a7c061354" }
-datafusion-proto = { git = "https://github.com/DataDog/datafusion", rev = "12e22f486c312d9817fd90f14592663a7c061354" }
+datafusion = { git = "https://github.com/DataDog/datafusion", rev = "2bb72ad59d7f4488ab3cba573ec03a79e51402aa" }
+datafusion-cli = { git = "https://github.com/DataDog/datafusion", rev = "2bb72ad59d7f4488ab3cba573ec03a79e51402aa" }
+datafusion-proto = { git = "https://github.com/DataDog/datafusion", rev = "2bb72ad59d7f4488ab3cba573ec03a79e51402aa" }
 
 [patch."https://github.com/apache/iceberg-rust.git"]
 iceberg = { git = "https://github.com/DataDog/iceberg-rust.git", rev = "82cb8febbcf85f6645801a273bb12e4e73d8769b" }
