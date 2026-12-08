@@ -14,13 +14,16 @@ extensions_options! {
         pub row_group_filtering_enabled: bool, default = true
         /// Whether to apply row-level selections while reading Parquet files.
         pub row_selection_enabled: bool, default = false
-        /// Whether to include column statistics read during planning
+        /// Read column statistics during planning (retained from the files selected during planning).
+        /// Eager scans aggregate selected-file metrics and retain inexact snapshot NDV.
         pub column_stats_enabled: bool, default = false
         /// Discover and retain file tasks during physical planning instead of execution.
         pub eager_file_planning: bool, default = false
-        /// (Experimental) Whether Iceberg scans are consumers of the dynamic filters pushed
-        /// into them, so joins and aggregates compute those filters. Scans don't skip data
-        /// with them yet.
+        /// (Experimental) Whether Iceberg scans use the dynamic filters pushed into them. When
+        /// on, joins, sorts with a limit and aggregates build these filters while the query
+        /// runs. Scans use them to skip files whose partition value can't match. Scans also give
+        /// them to iceberg-rust's Parquet reader, which uses them to skip row groups and to drop
+        /// the rows that don't match.
         pub dynamic_filtering_enabled: bool, default = false
     }
 }

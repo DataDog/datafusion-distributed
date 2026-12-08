@@ -3,7 +3,7 @@ use crate::common::require_one_child;
 use crate::distributed_planner::{NetworkBoundary, ProducerHead};
 use crate::execution_plans::common::scale_partitioning_props;
 use crate::stage::{LocalStage, Stage};
-use crate::worker::WorkerConnectionPool;
+use crate::worker::{PartitionMapping, WorkerConnectionPool};
 use datafusion::common::tree_node::TreeNodeRecursion;
 use datafusion::common::{exec_err, not_impl_err, plan_err};
 use datafusion::error::Result;
@@ -15,8 +15,7 @@ use datafusion::physical_plan::projection::ProjectionExec;
 use datafusion::physical_plan::stream::RecordBatchStreamAdapter;
 use datafusion::physical_plan::{
     ChildrenPropertiesMode, DisplayAs, DisplayFormatType, EmptyRecordBatchStream, ExecutionPlan,
-    PlanProperties, ReplaceChildrenOptions, Statistics, StatisticsArgs, apply_expression_roots,
-    internal_err,
+    PlanProperties, ReplaceChildrenOptions, Statistics, StatisticsArgs, internal_err,
 };
 use std::fmt::{Debug, Formatter};
 use std::sync::Arc;
@@ -242,9 +241,9 @@ impl ExecutionPlan for NetworkCoalesceExec {
 
     fn apply_expressions(
         &self,
-        f: &mut dyn FnMut(&Arc<dyn PhysicalExpr>) -> Result<TreeNodeRecursion>,
+        _f: &mut dyn FnMut(&Arc<dyn PhysicalExpr>) -> Result<TreeNodeRecursion>,
     ) -> Result<TreeNodeRecursion> {
-        apply_expression_roots(self.input_stage.dynamic_filter_anchors().iter(), f)
+        Ok(TreeNodeRecursion::Continue)
     }
 
     fn with_new_children(
@@ -329,9 +328,12 @@ impl ExecutionPlan for NetworkCoalesceExec {
 
         let stream = self.worker_connections.execute(
             remote_stage,
-            0..partitions_per_task,
             target_task,
-            target_partition,
+            PartitionMapping {
+                target_partition_range: 0..partitions_per_task,
+                target_partition,
+                consumer_partition: partition,
+            },
             self.producer_head(task_context.task_count)?,
             &context,
         )?;

@@ -1,11 +1,8 @@
 use crate::common::TreeNodeExt;
 use crate::coordinator::distributed::PreparedPlan;
 use crate::coordinator::query_coordinator::QueryCoordinator;
-use crate::dynamic_filtering::{
-    is_remote_dynamic_filtering_enabled, orphan_dynamic_filter_consumers,
-};
 use crate::stage::RemoteStage;
-use crate::{NetworkBoundaryExt, Stage};
+use crate::{NetworkBoundaryExt, RuntimeStatistics, Stage};
 use datafusion::common::tree_node::Transformed;
 use datafusion::common::{Result, exec_err};
 use datafusion::physical_plan::ExecutionPlan;
@@ -27,41 +24,39 @@ pub(super) async fn prepare_static_plan(
 ) -> Result<PreparedPlan> {
     let prepared = Arc::clone(base_plan).transform_up_async(async |plan| {
         // The following logic is just applied on network boundaries.
-        let Some(plan) = plan.as_network_boundary() else {
+        let Some(nb) = plan.as_network_boundary() else {
             return Ok(Transformed::no(plan));
         };
 
-        let Stage::Local(stage) = plan.input_stage() else {
+        let stage = nb.input_stage();
+        let Some(stage_plan) = stage.local_plan() else {
             return exec_err!("Input stage from network boundary was not in Local state");
         };
-        let dynamic_filter_anchors =
-            if is_remote_dynamic_filtering_enabled(query_coordinator.session_config())? {
-                orphan_dynamic_filter_consumers(&stage.plan)?
-            } else {
-                vec![]
-            };
-
-        let mut stage_coordinator = query_coordinator.stage_coordinator(stage);
-        let mut futures = Vec::with_capacity(stage.tasks);
-        for task_i in 0..stage.tasks {
+        let mut stage_coordinator = query_coordinator.stage_coordinator(
+            stage_plan,
+            stage.query_id(),
+            stage.num(),
+            stage.task_count(),
+        );
+        let mut futures = Vec::with_capacity(stage.task_count());
+        for task_i in 0..stage.task_count() {
             futures.push(stage_coordinator.init_bidirectional_stream(task_i));
         }
         let results = futures::future::try_join_all(futures).await?;
 
-        let mut workers = Vec::with_capacity(stage.tasks);
+        let mut workers = Vec::with_capacity(stage.task_count());
         for (task_i, (url, worker_tx, worker_stream)) in results.into_iter().enumerate() {
             workers.push(url);
             stage_coordinator.worker_to_coordinator_task(task_i, worker_stream);
             stage_coordinator.coordinator_to_worker_task(task_i, worker_tx)?;
         }
         stage_coordinator.seal_dynamic_filter_stage()?;
-        Ok(Transformed::yes(plan.with_input_stage(Stage::Remote(
+        Ok(Transformed::yes(nb.with_input_stage(Stage::Remote(
             RemoteStage {
-                query_id: stage.query_id,
-                num: stage.num,
+                query_id: stage.query_id(),
+                num: stage.num(),
                 workers,
-                runtime_stats: None,
-                dynamic_filter_anchors,
+                runtime_stats: Arc::new(RuntimeStatistics::default()),
             },
         ))?))
     });
