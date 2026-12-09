@@ -18,6 +18,15 @@ resolver = "3"
 datafusion = { version = "56", default-features = false }
 datafusion-proto = { version = "56", default-features = false }
 
+[patch.crates-io]
+datafusion = { git = "https://github.com/DataDog/datafusion", rev = "6f6224769d6af53eeccf9d36b591c0ff9a66952c" }
+datafusion-cli = { git = "https://github.com/DataDog/datafusion", rev = "6f6224769d6af53eeccf9d36b591c0ff9a66952c" }
+datafusion-proto = { git = "https://github.com/DataDog/datafusion", rev = "6f6224769d6af53eeccf9d36b591c0ff9a66952c" }
+
+[patch."https://github.com/apache/iceberg-rust.git"]
+iceberg = { git = "https://github.com/DataDog/iceberg-rust.git", rev = "e25067a22bec8f2ca3ed5ec9e60324f311e3c308" }
+iceberg-storage-opendal = { git = "https://github.com/DataDog/iceberg-rust.git", rev = "e25067a22bec8f2ca3ed5ec9e60324f311e3c308" }
+
 [workspace.lints.clippy]
 disallowed_types = "deny"
 disallowed-methods = "deny"
