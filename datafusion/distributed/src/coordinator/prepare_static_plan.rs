@@ -5,7 +5,7 @@ use crate::dynamic_filtering::{
     is_remote_dynamic_filtering_enabled, orphan_dynamic_filter_consumers,
 };
 use crate::stage::RemoteStage;
-use crate::{NetworkBoundaryExt, Stage};
+use crate::{NetworkBoundaryExt, RuntimeStatistics, Stage};
 use datafusion::common::tree_node::Transformed;
 use datafusion::common::{Result, exec_err};
 use datafusion::physical_plan::ExecutionPlan;
@@ -60,7 +60,7 @@ pub(super) async fn prepare_static_plan(
                 query_id: stage.query_id,
                 num: stage.num,
                 workers,
-                runtime_stats: None,
+                runtime_stats: Arc::new(RuntimeStatistics::default()),
                 dynamic_filter_anchors,
             },
         ))?))
