@@ -4,6 +4,7 @@ use datafusion::common::stats::Precision;
 use datafusion::common::{ColumnStatistics, HashMap, Result, exec_err};
 use datafusion::error::DataFusionError;
 use datafusion::scalar::ScalarValue;
+use iceberg::expr::BoundPredicate;
 use iceberg::puffin::APACHE_DATASKETCHES_THETA_V1;
 use iceberg::scan::{FileScanTask, FileScanTaskColumnStats};
 use iceberg::spec::{
@@ -106,19 +107,44 @@ pub(crate) fn selected_column_statistics(
         rows.checked_add(usize::try_from(task.record_count()?).ok()?)
     });
     let ndvs = ndv_from_metadata(table, snapshot.snapshot_id());
+    // The Iceberg planner attaches the same bound scan predicate to every selected task.
+    let pruning_predicate = files[0].predicate().filter(|_| {
+        snapshot
+            .summary()
+            .additional_properties
+            .get("total-data-files")
+            .and_then(|count| count.parse::<usize>().ok())
+            != Some(files.len())
+    });
     statistics
         .into_iter()
         .zip(fields)
         .map(|(stats, field)| {
             let mut stats = stats.unwrap_or_else(ColumnStatistics::new_unknown);
-            // Snapshot sketches cannot be restricted to selected files. Retain their
-            // estimate, capped by the selected rows, without claiming exactness.
-            if let Some(&ndv) = ndvs.get(&field.id) {
+            // Snapshot NDV can include values already excluded by pruning on this field.
+            if let Some(&ndv) = ndvs.get(&field.id)
+                && !pruning_predicate
+                    .is_some_and(|predicate| predicate_references_field(predicate, field.id))
+            {
                 stats.distinct_count = Precision::Inexact(rows.map_or(ndv, |rows| ndv.min(rows)));
             }
             stats
         })
         .collect()
+}
+
+fn predicate_references_field(predicate: &BoundPredicate, field_id: i32) -> bool {
+    match predicate {
+        BoundPredicate::AlwaysTrue | BoundPredicate::AlwaysFalse => false,
+        BoundPredicate::And(expr) | BoundPredicate::Or(expr) => expr
+            .inputs()
+            .iter()
+            .any(|input| predicate_references_field(input, field_id)),
+        BoundPredicate::Not(expr) => predicate_references_field(expr.inputs()[0], field_id),
+        BoundPredicate::Unary(expr) => expr.term().field().id == field_id,
+        BoundPredicate::Binary(expr) => expr.term().field().id == field_id,
+        BoundPredicate::Set(expr) => expr.term().field().id == field_id,
+    }
 }
 
 fn leaves_of<'a>(field: &'a NestedFieldRef, leaves: &mut Vec<&'a NestedFieldRef>) {
