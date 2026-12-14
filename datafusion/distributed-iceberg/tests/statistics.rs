@@ -4,15 +4,16 @@ mod tests {
 
     use datafusion_distributed_iceberg_test_tools::{IcebergTestHarness, without_snapshots};
 
-    use datafusion_distributed_iceberg::IcebergExt;
+    use datafusion_distributed_iceberg::{EagerIcebergDataSource, IcebergExt};
 
     use datafusion_distributed_iceberg_test_tools::{
         FixtureCatalog, FixtureTable, create_taxi_table,
     };
 
-    use datafusion::arrow::array::record_batch;
+    use datafusion::arrow::array::{Int64Array, record_batch};
     // `record_batch!` refers to `arrow_schema` by name.
     use datafusion::arrow::datatypes as arrow_schema;
+    use datafusion::arrow::record_batch::RecordBatch;
     use datafusion::common::internal_datafusion_err;
     use datafusion::common::stats::Precision;
     use datafusion::common::tree_node::{TreeNode, TreeNodeRecursion};
@@ -218,7 +219,7 @@ mod tests {
         let harness = IcebergTestHarness::builder()
             .with_session_extension(|state| state.with_iceberg_integration(Default::default()))
             .with_table(table)
-            .with_metadata(vendor_id_ndv_sketch)
+            .with_metadata(|metadata| with_ndv_statistics(metadata, &[(1, 8)]))
             .with_config_option("iceberg.eager_file_planning", true)
             .with_config_option("iceberg.column_stats_enabled", true)
             .with_config_option("datafusion.execution.target_partitions", 2)
@@ -244,7 +245,7 @@ mod tests {
             Precision::Inexact(2)
         );
 
-        // Only the first file can match. Its four rows cap the snapshot estimate of eight.
+        // Only the first file can match, so vendor_id's snapshot NDV no longer applies.
         let scan = scan_node(
             &harness
                 .physical_plan("SELECT trip_distance, vendor_id FROM metrics WHERE vendor_id > 5")
@@ -257,7 +258,7 @@ mod tests {
             vendor.min_value,
             Precision::Inexact(ScalarValue::Int32(Some(2)))
         );
-        assert_eq!(vendor.distinct_count, Precision::Inexact(4));
+        assert_eq!(vendor.distinct_count, Precision::Absent);
         assert_eq!(vendor.null_count, Precision::Inexact(2));
         assert_eq!(
             stats.column_statistics[scan.schema().index_of("trip_distance")?].null_count,
@@ -268,6 +269,277 @@ mod tests {
             stats.total_byte_size,
             Precision::Inexact((sizes[&1] + sizes[&3]) as usize)
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn pruned_filter_does_not_reuse_snapshot_ndv() -> Result<(), Box<dyn Error>> {
+        // The first file has 4,000 rows and three keys; the snapshot has 502 keys.
+        let (table, files) = create_pruning_table(
+            [vec![1], vec![2; 3_998], vec![5]].concat(),
+            (3..503).collect(),
+        )
+        .await?;
+        let harness = IcebergTestHarness::builder()
+            .with_session_extension(|state| state.with_iceberg_integration(Default::default()))
+            .with_table(table)
+            .with_metadata(|metadata| with_ndv_statistics(metadata, &[(1, 2), (2, 502)]))
+            .with_config_option("iceberg.eager_file_planning", true)
+            .with_config_option("iceberg.column_stats_enabled", true)
+            .with_config_option("datafusion.execution.target_partitions", 1)
+            .build()
+            .await?;
+        let plan = harness
+            .physical_plan("SELECT key, day FROM pruning WHERE key = 2")
+            .await?;
+        let scan = scan_node(&plan)?;
+        let source = scan
+            .downcast_ref::<DataSourceExec>()
+            .unwrap()
+            .data_source()
+            .downcast_ref::<EagerIcebergDataSource>()
+            .unwrap();
+        let selected: Vec<_> = source
+            .planned_files()
+            .map(|file| file.data_file_path())
+            .collect();
+        assert_eq!(selected, [files[0].file_path()]);
+        let stats = StatisticsContext::new().compute(scan.as_ref(), &StatisticsArgs::new())?;
+        assert_eq!(stats.num_rows, Precision::Inexact(4_000));
+        assert_eq!(
+            stats.column_statistics[scan.schema().index_of("key")?],
+            ColumnStatistics {
+                distinct_count: Precision::Absent,
+                null_count: Precision::Exact(0),
+                min_value: Precision::Inexact(ScalarValue::Int64(Some(1))),
+                max_value: Precision::Inexact(ScalarValue::Int64(Some(5))),
+                byte_size: Precision::Inexact(files[0].column_sizes()[&2] as usize),
+                ..ColumnStatistics::new_unknown()
+            }
+        );
+        assert_eq!(
+            stats.column_statistics[scan.schema().index_of("day")?].distinct_count,
+            Precision::Inexact(2)
+        );
+        assert_eq!(
+            stats.total_byte_size,
+            Precision::Inexact(files[0].column_sizes().values().sum::<u64>() as usize)
+        );
+        let output = StatisticsContext::new().compute(plan.as_ref(), &StatisticsArgs::new())?;
+        assert_eq!(output.num_rows, Precision::Inexact(800));
+        let (_, batches) = harness
+            .query("SELECT key, count(*) FROM pruning WHERE key = 2 GROUP BY key")
+            .await?;
+        insta::assert_snapshot!(batches, @"
+        +-----+----------+
+        | key | count(*) |
+        +-----+----------+
+        | 2   | 3998     |
+        +-----+----------+
+        ");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn near_unique_snapshot_ndv_is_not_a_pruned_column_ndv() -> Result<(), Box<dyn Error>> {
+        // 98,000 distinct keys in 100,000 rows, but only two keys in the selected file.
+        let (table, _) = create_pruning_table(
+            [vec![1; 1_001], vec![999_999; 1_001]].concat(),
+            (2..98_000).collect(),
+        )
+        .await?;
+        let harness = IcebergTestHarness::builder()
+            .with_session_extension(|state| state.with_iceberg_integration(Default::default()))
+            .with_table(table)
+            .with_metadata(|metadata| with_ndv_statistics(metadata, &[(2, 98_000)]))
+            .with_config_option("iceberg.eager_file_planning", true)
+            .with_config_option("iceberg.column_stats_enabled", true)
+            .build()
+            .await?;
+        let scan = scan_node(
+            &harness
+                .physical_plan("SELECT key FROM pruning WHERE key IN (1, 999999)")
+                .await?,
+        )?;
+        let stats = StatisticsContext::new().compute(scan.as_ref(), &StatisticsArgs::new())?;
+        assert_eq!(stats.num_rows, Precision::Inexact(2_002));
+        assert_eq!(stats.column_statistics[0].distinct_count, Precision::Absent);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn pruned_scan_retains_unfiltered_grouping_ndv() -> Result<(), Box<dyn Error>> {
+        let (table, _) =
+            create_pruning_table((0..4_000).map(|i| i % 200).collect(), (0..200).collect()).await?;
+        let harness = IcebergTestHarness::builder()
+            .with_session_extension(|state| state.with_iceberg_integration(Default::default()))
+            .with_table(table)
+            .with_metadata(|metadata| with_ndv_statistics(metadata, &[(2, 200)]))
+            .with_config_option("iceberg.eager_file_planning", true)
+            .with_config_option("iceberg.column_stats_enabled", true)
+            .with_config_option("datafusion.execution.target_partitions", 1)
+            .build()
+            .await?;
+        let stats = query_statistics(
+            &harness,
+            "SELECT key, count(*) FROM pruning WHERE day = 1 GROUP BY key",
+        )
+        .await?;
+        assert_eq!(stats.num_rows, Precision::Inexact(200));
+        let (_, batches) = harness
+            .query("SELECT count(DISTINCT key) AS groups FROM pruning WHERE day = 1")
+            .await?;
+        insta::assert_snapshot!(batches, @"
+        +--------+
+        | groups |
+        +--------+
+        | 200    |
+        +--------+
+        ");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn filter_retaining_all_files_keeps_snapshot_ndv() -> Result<(), Box<dyn Error>> {
+        let (table, _) = create_metrics_table().await?;
+        let harness = IcebergTestHarness::builder()
+            .with_session_extension(|state| state.with_iceberg_integration(Default::default()))
+            .with_table(table)
+            .with_metadata(|metadata| with_ndv_statistics(metadata, &[(1, 4)]))
+            .with_config_option("iceberg.eager_file_planning", true)
+            .with_config_option("iceberg.column_stats_enabled", true)
+            .build()
+            .await?;
+        let scan = scan_node(
+            &harness
+                .physical_plan("SELECT vendor_id FROM metrics WHERE vendor_id > 0")
+                .await?,
+        )?;
+        let stats = StatisticsContext::new().compute(scan.as_ref(), &StatisticsArgs::new())?;
+        assert_eq!(stats.num_rows, Precision::Inexact(METRICS_ROWS));
+        assert_eq!(
+            stats.column_statistics[0].distinct_count,
+            Precision::Inexact(4)
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn residual_only_filter_keeps_snapshot_ndv() -> Result<(), Box<dyn Error>> {
+        let (table, _) = create_metrics_table().await?;
+        let harness = IcebergTestHarness::builder()
+            .with_session_extension(|state| state.with_iceberg_integration(Default::default()))
+            .with_table(table)
+            .with_metadata(|metadata| {
+                with_ndv_statistics(&metadata_without_summary_statistics(metadata), &[(1, 4)])
+            })
+            .with_config_option("iceberg.eager_file_planning", true)
+            .with_config_option("iceberg.column_stats_enabled", true)
+            .build()
+            .await?;
+        let scan = scan_node(
+            &harness
+                .physical_plan("SELECT vendor_id FROM metrics WHERE abs(vendor_id) > 5")
+                .await?,
+        )?;
+        let stats = StatisticsContext::new().compute(scan.as_ref(), &StatisticsArgs::new())?;
+        assert_eq!(stats.num_rows, Precision::Exact(METRICS_ROWS));
+        assert_eq!(
+            stats.column_statistics[0].distinct_count,
+            Precision::Inexact(4)
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn pruning_does_not_invalidate_residual_only_columns() -> Result<(), Box<dyn Error>> {
+        let (table, _) = create_metrics_table().await?;
+        let harness = IcebergTestHarness::builder()
+            .with_session_extension(|state| state.with_iceberg_integration(Default::default()))
+            .with_table(table)
+            .with_metadata(|metadata| with_ndv_statistics(metadata, &[(1, 4), (3, 8)]))
+            .with_config_option("iceberg.eager_file_planning", true)
+            .with_config_option("iceberg.column_stats_enabled", true)
+            .build()
+            .await?;
+        let scan = scan_node(
+            &harness
+                .physical_plan(
+                    "SELECT trip_distance, vendor_id FROM metrics
+                     WHERE vendor_id > 5 AND abs(trip_distance) > 1",
+                )
+                .await?,
+        )?;
+        let stats = StatisticsContext::new().compute(scan.as_ref(), &StatisticsArgs::new())?;
+        assert_eq!(stats.num_rows, Precision::Inexact(4));
+        assert_eq!(
+            stats.column_statistics[scan.schema().index_of("vendor_id")?].distinct_count,
+            Precision::Absent
+        );
+        assert_eq!(
+            stats.column_statistics[scan.schema().index_of("trip_distance")?].distinct_count,
+            Precision::Inexact(4)
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn missing_file_count_does_not_preserve_filtered_ndv() -> Result<(), Box<dyn Error>> {
+        let (table, _) = create_metrics_table().await?;
+        let harness = IcebergTestHarness::builder()
+            .with_session_extension(|state| state.with_iceberg_integration(Default::default()))
+            .with_table(table)
+            .with_metadata(|metadata| {
+                with_ndv_statistics(&metadata_without_summary_statistics(metadata), &[(1, 4)])
+            })
+            .with_config_option("iceberg.eager_file_planning", true)
+            .with_config_option("iceberg.column_stats_enabled", true)
+            .build()
+            .await?;
+        let scan = scan_node(
+            &harness
+                .physical_plan("SELECT vendor_id FROM metrics WHERE vendor_id > 5")
+                .await?,
+        )?;
+        let stats = StatisticsContext::new().compute(scan.as_ref(), &StatisticsArgs::new())?;
+        assert_eq!(stats.num_rows, Precision::Inexact(4));
+        assert_eq!(stats.column_statistics[0].distinct_count, Precision::Absent);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn delete_only_scan_without_file_count_keeps_snapshot_ndv() -> Result<(), Box<dyn Error>>
+    {
+        let (mut table, files) = create_metrics_table().await?;
+        table
+            .append()
+            .position_deletes(&files[0], [0, 2])
+            .commit()
+            .await?;
+        let harness = IcebergTestHarness::builder()
+            .with_session_extension(|state| state.with_iceberg_integration(Default::default()))
+            .with_table(table)
+            .with_metadata(|metadata| {
+                with_ndv_statistics(&metadata_without_summary_statistics(metadata), &[(1, 3)])
+            })
+            .with_config_option("iceberg.eager_file_planning", true)
+            .with_config_option("iceberg.column_stats_enabled", true)
+            .build()
+            .await?;
+        let stats = query_statistics(&harness, "SELECT vendor_id FROM metrics").await?;
+        assert_eq!(stats.num_rows, Precision::Inexact(METRICS_ROWS));
+        assert_eq!(
+            stats.column_statistics[0].distinct_count,
+            Precision::Inexact(3)
+        );
+        let (_, batches) = harness.query("SELECT count(*) FROM metrics").await?;
+        insta::assert_snapshot!(batches, @"
+        +----------+
+        | count(*) |
+        +----------+
+        | 7        |
+        +----------+
+        ");
         Ok(())
     }
 
@@ -422,10 +694,10 @@ mod tests {
     }
 
     fn metadata_without_summary_statistics(metadata: &TableMetadata) -> TableMetadata {
-        let current = metadata.current_snapshot().expect("taxi has a snapshot");
+        let current = metadata.current_snapshot().expect("table has a snapshot");
+        // The replacement metadata has no other snapshots, including the original parent.
         let snapshot = Snapshot::builder()
             .with_snapshot_id(current.snapshot_id())
-            .with_parent_snapshot_id(current.parent_snapshot_id())
             .with_sequence_number(current.sequence_number())
             .with_timestamp_ms(current.timestamp_ms())
             .with_manifest_list(current.manifest_list())
@@ -437,9 +709,9 @@ mod tests {
             .build();
         without_snapshots(metadata)
             .set_branch_snapshot(snapshot, MAIN_BRANCH)
-            .expect("taxi snapshot can be added")
+            .expect("snapshot can be added")
             .build()
-            .expect("taxi metadata is valid")
+            .expect("metadata is valid")
             .metadata
     }
 
@@ -533,9 +805,41 @@ mod tests {
         source.ok_or_else(|| internal_datafusion_err!("expected an Iceberg scan"))
     }
 
-    // Attaches a snapshot statistics file claiming eight distinct vendor ids.
-    fn vendor_id_ndv_sketch(metadata: &TableMetadata) -> TableMetadata {
-        let snapshot = metadata.current_snapshot().expect("metrics has a snapshot");
+    async fn create_pruning_table(
+        first_file_keys: Vec<i64>,
+        second_file_keys: Vec<i64>,
+    ) -> Result<(FixtureTable, Vec<DataFile>), Box<dyn Error>> {
+        let schema = Schema::builder()
+            .with_fields(vec![
+                NestedField::required(1, "day", Type::Primitive(PrimitiveType::Long)).into(),
+                NestedField::required(2, "key", Type::Primitive(PrimitiveType::Long)).into(),
+            ])
+            .build()?;
+        let fixtures = FixtureCatalog::try_new().await?;
+        let mut table = fixtures
+            .table(TableIdent::from_strs(["default", "pruning"])?, schema)
+            .create()
+            .await?;
+        let batch = |day, keys: Vec<i64>| {
+            RecordBatch::try_from_iter(vec![
+                (
+                    "day",
+                    Arc::new(Int64Array::from(vec![day; keys.len()])) as _,
+                ),
+                ("key", Arc::new(Int64Array::from(keys)) as _),
+            ])
+        };
+        let files = table
+            .append()
+            .file(batch(1, first_file_keys)?)
+            .file(batch(2, second_file_keys)?)
+            .commit()
+            .await?;
+        Ok((table, files))
+    }
+
+    fn with_ndv_statistics(metadata: &TableMetadata, ndvs: &[(i32, usize)]) -> TableMetadata {
+        let snapshot = metadata.current_snapshot().expect("table has a snapshot");
         let statistics = StatisticsFile {
             snapshot_id: snapshot.snapshot_id(),
             statistics_path: format!(
@@ -545,13 +849,16 @@ mod tests {
             file_size_in_bytes: 0,
             file_footer_size_in_bytes: 0,
             key_metadata: None,
-            blob_metadata: vec![BlobMetadata {
-                r#type: APACHE_DATASKETCHES_THETA_V1.to_owned(),
-                snapshot_id: snapshot.snapshot_id(),
-                sequence_number: snapshot.sequence_number(),
-                fields: vec![1],
-                properties: [("ndv".to_owned(), "8".to_owned())].into(),
-            }],
+            blob_metadata: ndvs
+                .iter()
+                .map(|&(id, ndv)| BlobMetadata {
+                    r#type: APACHE_DATASKETCHES_THETA_V1.to_owned(),
+                    snapshot_id: snapshot.snapshot_id(),
+                    sequence_number: snapshot.sequence_number(),
+                    fields: vec![id],
+                    properties: [("ndv".to_owned(), ndv.to_string())].into(),
+                })
+                .collect(),
         };
         metadata
             .clone()
